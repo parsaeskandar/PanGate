@@ -1,0 +1,22 @@
+error [vg giraffe-server]: malformed anchor line 606 (need 6 tab-separated numbers)
+error [vg giraffe-server]: malformed SURJECT_WITH_ANCHORS header (anchor count must be a number)
+error [vg giraffe-server]: malformed SURJECT_WITH_ANCHORS header (need 5 tab fields, got 4)
+error [vg giraffe-server]: malformed SURJECT_WITH_ANCHORS header (path length must be a number)
+error [vg giraffe-server]: surject_with_anchors failed for read 'sa_anchor_node': AnchorBackedPositionGraph: an anchor has a step on node 499999999999, which is not in the graph
+error [vg giraffe-server]: surject_with_anchors failed for read 'sa_anchor_offset': AnchorBackedPositionGraph: an anchor's last step is at offset 3590 on the path, not at 3591
+error [vg giraffe-server]: surject_with_anchors failed for read 'sa_bad_gaf': Error parsing GAF column 2
+error [vg giraffe-server]: surject_with_anchors failed for read 'sa_gaf_bad_node': GAF path has node 999999999999, which is not in the graph
+error [vg giraffe-server]: surject_with_anchors failed for read 'sa_gaf_path_name': GAF path step CHM13#0#chrM is not a node
+error [vg giraffe-server]: surject_with_anchors failed for read 'sa_gaf_range': GAF path range 11-99999999 is not inside its path of length 169
+error [vg giraffe-server]: surject_with_anchors failed for read 'sa_other_target': the anchors are not on the target path GRCh38#0#chrM
+[vg giraffe-server] parameter preset: blat --max-multimaps 20
+[vg giraffe-server] recombination-aware mode: off
+warning[MinimizerMapper::map_from_chains]: No seeds found for r_random!
+warning[MinimizerMapper::map_from_chains]: No seeds found for r_short20!
+warning[MinimizerMapper::map_from_chains]: No seeds found for t_random!
+warning [vg giraffe-server]: line 32: ignored (expected 1-4 tab-separated fields or a known command, got 5)
+warning [vg giraffe-server]: line 33: ignored (not a known command or a nucleotide sequence)
+warning [vg giraffe-server]: skipping read 'e_bad_qual': QUALITY has character code 32 at offset 4, outside phred+33 ('!' to '~')
+warning [vg giraffe-server]: skipping read 'e_bad_seq': SEQUENCE has characters other than A, C, G, T and N
+warning [vg giraffe-server]: skipping read 'e_empty_seq': empty SEQUENCE
+warning [vg giraffe-server]: skipping read 'e_qual_len': QUALITY length (4) does not match SEQUENCE length (10)

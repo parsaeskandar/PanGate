@@ -1,0 +1,12 @@
+[vg giraffe-server] parameter preset: hifi
+[vg giraffe-server] recombination-aware mode: off
+warning[MinimizerMapper::map_from_chains]: No seeds found for r_ins5!
+warning[MinimizerMapper::map_from_chains]: No seeds found for r_random!
+warning[MinimizerMapper::map_from_chains]: No seeds found for r_short20!
+warning[MinimizerMapper::map_from_chains]: No seeds found for t_random!
+warning [vg giraffe-server]: line 32: ignored (expected 1-4 tab-separated fields or a known command, got 5)
+warning [vg giraffe-server]: line 33: ignored (not a known command or a nucleotide sequence)
+warning [vg giraffe-server]: skipping read 'e_bad_qual': QUALITY has character code 32 at offset 4, outside phred+33 ('!' to '~')
+warning [vg giraffe-server]: skipping read 'e_bad_seq': SEQUENCE has characters other than A, C, G, T and N
+warning [vg giraffe-server]: skipping read 'e_empty_seq': empty SEQUENCE
+warning [vg giraffe-server]: skipping read 'e_qual_len': QUALITY length (4) does not match SEQUENCE length (10)

@@ -1,0 +1,14 @@
+default	exit=0	frames=52
+fast	exit=0	frames=52
+chaining	exit=0	frames=52
+blat	exit=0	frames=52
+hifi	exit=0	frames=52
+r10	exit=0	frames=52
+options	exit=0	frames=52
+inline	exit=0	frames=52
+no_targets	exit=0	frames=52
+hifi_rec	exit=0	frames=30
+r10_rec	exit=0	frames=30
+hifi_norec	exit=0	frames=30
+foreign_anchors	exit=0	frames=52
+bad_preset	exit=1	frames=0
