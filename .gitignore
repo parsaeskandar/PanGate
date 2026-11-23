@@ -1,0 +1,22 @@
+# Build outputs
+bin/
+obj/
+*.o
+*.a
+*.so
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Index files built from a graph
+*.sri
+
+# Local runs of the giraffe-server check
+tests/giraffe_server/runs/
+
+# Secrets and local settings
+*.env
+
+.DS_Store
