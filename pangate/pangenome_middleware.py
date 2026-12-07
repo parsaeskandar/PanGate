@@ -54,146 +54,6 @@ class CoordinateIndexPaths:
 AnchorBuild = Tuple[list, int, str]
 
 
-def _fold_to_intervals(raw) -> List[Dict[str, Any]]:
-    """Fold liftover_ext's per-base source→target correspondences into target
-    intervals with strand.
-
-    Each raw point (a liftover_ext.TranslatedInterval) carries:
-      - .haplotype : the full target CONTIG path it landed on (e.g. "H#2#CM09.1")
-      - .start     : the SOURCE coordinate (contig-local)
-      - .end       : the TARGET coordinate (contig-local)
-    (Its own .strand is a stubbed '+', so we ignore it and derive strand here.)
-
-    trace_coordinates_gbwt emits one point per source base, so points on a
-    colinear stretch step target by ±1. We group by target contig and split
-    each contig's points (in source order) into maximal runs of a single target
-    direction; each run becomes one interval:
-      - start/end : min/max TARGET coordinate of the run (half-open, +1 on end)
-      - strand    : '+' if target rises with source, '-' if it falls
-    A direction reversal (e.g. an inversion) or a different contig naturally
-    breaks into separate pieces — this is what yields the agreed 0..N intervals.
-    """
-    # Group by (contig, target path), NOT contig alone. Two GBWT subpaths of one
-    # contig are separate alignments -- a source range homologous to two copies
-    # on the same contig produces a correspondence per copy. Bucketed together
-    # and sorted by source they interleave, target-source flips at almost every
-    # point, and the run/offset logic below shreds both into one-base pieces
-    # (chr8:7.53-7.65Mb measured 1 interval for a 1-path target, 70,614 for a
-    # 2-path one at the same coverage). Keyed apart, each alignment folds
-    # cleanly and is emitted as its own block, which is the intended 0..N.
-    # getattr keeps this working against a liftover_ext built before the field.
-    by_contig: Dict[Tuple[str, int], List[Tuple[int, int]]] = {}
-    for p in raw:
-        by_contig.setdefault((p.haplotype, int(getattr(p, "target_path_id", -1))),
-                             []).append((int(p.start), int(p.end)))
-
-    out: List[Dict[str, Any]] = []
-    for (contig, _tgt_path), pts in by_contig.items():
-        pts.sort()  # source ascending (ties: target ascending)
-        i, n = 0, len(pts)
-        while i < n:
-            j = i
-            direction = 0  # +1 target rising, -1 falling, 0 undecided
-            while j + 1 < n:
-                dt = pts[j + 1][1] - pts[j][1]
-                if dt == 0:
-                    j += 1  # plateau (e.g. source insertion): stay in the run
-                    continue
-                step = 1 if dt > 0 else -1
-                if direction == 0:
-                    direction = step
-                if step != direction:
-                    break  # target reversed → end this run, start a new piece
-                j += 1
-            run_targets = [t for _s, t in pts[i:j + 1]]
-            lo, hi = min(run_targets), max(run_targets)
-            out.append({
-                "haplotype": contig,
-                "start": lo,
-                "end": hi + 1,
-                "strand": "-" if direction < 0 else "+",
-            })
-            i = j + 1
-    # Deterministic order: with several (contig, path) groups the dict's
-    # insertion order would otherwise leak into the response.
-    out.sort(key=lambda b: (b["haplotype"], b["start"], b["end"]))
-    return out
-
-
-def _fold_to_blocks(raw) -> List[Dict[str, Any]]:
-    """Fold per-base correspondences into BLOCK-LEVEL alignment (chain semantics).
-
-    A block is a maximal run in which the source→target OFFSET is constant:
-    `target - source` for a forward block, `target + source` for a reverse one.
-    That is exactly a chain block, and it means a block ends ONLY on:
-
-      * an indel          -- the offset changes (source and target advance by
-                             different amounts)
-      * an orientation flip
-      * a different target contig
-
-    Crucially it does NOT end on a substitution. A substituted base sits on a
-    different graph node, so it has no correspondence and is missing from the
-    point list; source and target then both skip forward by the same amount and
-    the offset is unchanged, so the block runs straight through it. (Breaking on
-    any gap — the previous behaviour — split a locus into a block per SNV.)
-
-    Emits {haplotype, source_start, source_end, target_start, target_end,
-    strand}; both sides 0-based half-open, target_start < target_end always,
-    orientation in `strand`. Substituted bases are spanned by the block, as in a
-    chain.
-    """
-    # Group by (contig, target path), NOT contig alone. Two GBWT subpaths of one
-    # contig are separate alignments -- a source range homologous to two copies
-    # on the same contig produces a correspondence per copy. Bucketed together
-    # and sorted by source they interleave, target-source flips at almost every
-    # point, and the run/offset logic below shreds both into one-base pieces
-    # (chr8:7.53-7.65Mb measured 1 interval for a 1-path target, 70,614 for a
-    # 2-path one at the same coverage). Keyed apart, each alignment folds
-    # cleanly and is emitted as its own block, which is the intended 0..N.
-    # getattr keeps this working against a liftover_ext built before the field.
-    by_contig: Dict[Tuple[str, int], List[Tuple[int, int]]] = {}
-    for p in raw:
-        by_contig.setdefault((p.haplotype, int(getattr(p, "target_path_id", -1))),
-                             []).append((int(p.start), int(p.end)))
-
-    out: List[Dict[str, Any]] = []
-    for (contig, _tgt_path), pts in by_contig.items():
-        pts.sort()
-        i, n = 0, len(pts)
-        while i < n:
-            s0, t0 = pts[i]
-            j = i
-            direction = 0
-            while j + 1 < n:
-                ds = pts[j + 1][0] - pts[j][0]
-                dt = pts[j + 1][1] - pts[j][1]
-                if ds <= 0:
-                    break
-                if dt == ds:
-                    step = 1        # forward, offset unchanged
-                elif dt == -ds:
-                    step = -1       # reverse, offset unchanged
-                else:
-                    break           # indel: the offset moved
-                if direction == 0:
-                    direction = step
-                elif step != direction:
-                    break           # orientation flip
-                j += 1
-            s1, t1 = pts[j]
-            tgt_lo, tgt_hi = (t0, t1) if direction >= 0 else (t1, t0)
-            out.append({
-                "haplotype": contig,
-                "source_start": s0, "source_end": s1 + 1,
-                "target_start": tgt_lo, "target_end": tgt_hi + 1,
-                "strand": "-" if direction < 0 else "+",
-            })
-            i = j + 1
-    out.sort(key=lambda b: (b["haplotype"], b["source_start"]))
-    return out
-
-
 class PangenomeMiddleware:
     """
     Unified middleware:
@@ -308,53 +168,27 @@ class PangenomeMiddleware:
         exist there. Results across targets are concatenated; each interval is
         self-identifying via its contig name.
         """
-        out: List[Dict[str, Any]] = []
-        lift = getattr(self._coord, "lift", None)
-        if lift is not None:
-            # One C++ call folds every target (and shares one pass over the
-            # source nodes when there are many), with the GIL released.
-            t0 = time.perf_counter()
-            with self._coord_lock:
-                run = lift(src, int(start), int(end), list(tgts), bool(blocks),
-                           float(timeout_ms or 0.0))
-            elapsed = round((time.perf_counter() - t0) * 1000, 1)
-            if warnings is not None:
-                for tgt in run.timed_out:
-                    warnings.append({
-                        "haplotype": tgt, "reason": "timeout", "elapsed_ms": elapsed,
-                        "message": (f"Translation to {tgt} exceeded {int(timeout_ms)} ms "
-                                    "and was stopped; results for it may be incomplete."),
-                    })
-            if blocks:
-                return [{"haplotype": p.haplotype,
-                         "source_start": p.source_start, "source_end": p.source_end,
-                         "target_start": p.target_start, "target_end": p.target_end,
-                         "strand": p.strand} for p in run.pieces]
-            return [{"haplotype": p.haplotype, "start": p.target_start,
-                     "end": p.target_end, "strand": p.strand} for p in run.pieces]
-
-        # Extension without lift(): translate per target and fold here.
-        checked = getattr(self._coord, "translate_checked", None)
+        # One C++ call folds every target (and shares one pass over the
+        # source nodes when there are many), with the GIL released.
+        t0 = time.perf_counter()
         with self._coord_lock:
-            for tgt in tgts:
-                if checked is not None and timeout_ms and timeout_ms > 0:
-                    # Per-target deadline: one pathological haplotype is dropped
-                    # with a warning instead of blocking the whole query.
-                    run = checked(src, int(start), int(end), tgt, float(timeout_ms))
-                    raw = run.intervals
-                    if run.timed_out and warnings is not None:
-                        warnings.append({
-                            "haplotype": tgt,
-                            "reason": "timeout",
-                            "elapsed_ms": round(float(run.elapsed_ms), 1),
-                            "message": (f"Translation to {tgt} exceeded "
-                                        f"{int(timeout_ms)} ms and was stopped; "
-                                        "results for it may be incomplete."),
-                        })
-                else:
-                    raw = self._coord.translate(src, int(start), int(end), tgt)
-                out.extend(_fold_to_blocks(raw) if blocks else _fold_to_intervals(raw))
-        return out
+            run = self._coord.lift(src, int(start), int(end), list(tgts), bool(blocks),
+                                   float(timeout_ms or 0.0))
+        elapsed = round((time.perf_counter() - t0) * 1000, 1)
+        if warnings is not None:
+            for tgt in run.timed_out:
+                warnings.append({
+                    "haplotype": tgt, "reason": "timeout", "elapsed_ms": elapsed,
+                    "message": (f"Translation to {tgt} exceeded {int(timeout_ms)} ms "
+                                "and was stopped; results for it may be incomplete."),
+                })
+        if blocks:
+            return [{"haplotype": p.haplotype,
+                     "source_start": p.source_start, "source_end": p.source_end,
+                     "target_start": p.target_start, "target_end": p.target_end,
+                     "strand": p.strand} for p in run.pieces]
+        return [{"haplotype": p.haplotype, "start": p.target_start,
+                 "end": p.target_end, "strand": p.strand} for p in run.pieces]
 
     def translate_summary(
         self, src: str, start: int, end: int, tgts: Sequence[str],
