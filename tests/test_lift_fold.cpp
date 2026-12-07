@@ -1,7 +1,7 @@
-// Randomized check of liftfold::fold against a line-by-line port of the Python
-// folds in pangate/pangenome_middleware.py (_fold_to_intervals /
-// _fold_to_blocks). Inputs where runs overlap in source are folded per chain,
-// so those are checked for coverage and piece count rather than equality.
+// Randomized check of liftfold::fold against a fold that takes one base at a
+// time. Each base carries the direction of its run, and a piece holds bases of
+// one direction only. Inputs where runs overlap in source are folded per
+// chain, so those are checked for coverage and piece count rather than equality.
 // Built and run by `make test`.
 #include "lift_fold.hpp"
 
@@ -13,55 +13,51 @@ using liftfold::Kind;
 using liftfold::Piece;
 using liftfold::Run;
 using Pts = std::vector<std::pair<int64_t, int64_t>>;
+struct Base { int64_t s, t; int d; };
+using Bases = std::vector<Base>;
 
-// _fold_to_intervals, one group.
-static std::vector<Piece> py_intervals(Pts pts) {
-    std::sort(pts.begin(), pts.end());
+static void sort_bases(Bases& b) {
+    std::sort(b.begin(), b.end(), [](const Base& x, const Base& y) {
+        return std::tie(x.s, x.t) < std::tie(y.s, y.t);
+    });
+}
+
+// Maximal stretches of one direction in which the target never steps back.
+static std::vector<Piece> base_intervals(Bases b) {
+    sort_bases(b);
     std::vector<Piece> out;
-    size_t i = 0, n = pts.size();
+    size_t i = 0, n = b.size();
     while (i < n) {
         size_t j = i;
-        int direction = 0;
-        while (j + 1 < n) {
-            int64_t dt = pts[j + 1].second - pts[j].second;
-            if (dt == 0) { j++; continue; }
-            int step = dt > 0 ? 1 : -1;
-            if (direction == 0) direction = step;
-            if (step != direction) break;
+        const int d = b[i].d;
+        int64_t lo = b[i].t, hi = b[i].t;
+        while (j + 1 < n && b[j + 1].d == d) {
+            int64_t dt = b[j + 1].t - b[j].t;
+            if (dt != 0 && (dt > 0 ? 1 : -1) != d) break;
             j++;
+            lo = std::min(lo, b[j].t); hi = std::max(hi, b[j].t);
         }
-        int64_t lo = pts[i].second, hi = pts[i].second;
-        for (size_t k = i; k <= j; k++) { lo = std::min(lo, pts[k].second); hi = std::max(hi, pts[k].second); }
-        out.push_back({pts[i].first, pts[j].first + 1, lo, hi + 1, direction < 0 ? '-' : '+'});
+        out.push_back({b[i].s, b[j].s + 1, lo, hi + 1, d < 0 ? '-' : '+'});
         i = j + 1;
     }
     return out;
 }
 
-// _fold_to_blocks, one group.
-static std::vector<Piece> py_blocks(Pts pts) {
-    std::sort(pts.begin(), pts.end());
+// Maximal stretches of one direction on one diagonal.
+static std::vector<Piece> base_blocks(Bases b) {
+    sort_bases(b);
     std::vector<Piece> out;
-    size_t i = 0, n = pts.size();
+    size_t i = 0, n = b.size();
     while (i < n) {
-        auto [s0, t0] = pts[i];
         size_t j = i;
-        int direction = 0;
-        while (j + 1 < n) {
-            int64_t ds = pts[j + 1].first - pts[j].first;
-            int64_t dt = pts[j + 1].second - pts[j].second;
-            if (ds <= 0) break;
-            int step;
-            if (dt == ds) step = 1;
-            else if (dt == -ds) step = -1;
-            else break;
-            if (direction == 0) direction = step;
-            else if (step != direction) break;
+        const int d = b[i].d;
+        while (j + 1 < n && b[j + 1].d == d) {
+            int64_t ds = b[j + 1].s - b[j].s, dt = b[j + 1].t - b[j].t;
+            if (ds <= 0 || dt != d * ds) break;
             j++;
         }
-        auto [s1, t1] = pts[j];
-        int64_t lo = direction >= 0 ? t0 : t1, hi = direction >= 0 ? t1 : t0;
-        out.push_back({s0, s1 + 1, lo, hi + 1, direction < 0 ? '-' : '+'});
+        int64_t lo = d > 0 ? b[i].t : b[j].t, hi = d > 0 ? b[j].t : b[i].t;
+        out.push_back({b[i].s, b[j].s + 1, lo, hi + 1, d < 0 ? '-' : '+'});
         i = j + 1;
     }
     return out;
@@ -152,7 +148,11 @@ int main() {
             runs.push_back(c);
         }
         Pts pts;
-        for (const Run& r : runs) for (int64_t i = 0; i < r.n; i++) pts.emplace_back(r.s0 + i, r.t0 + r.d * i);
+        Bases bases;
+        for (const Run& r : runs) for (int64_t i = 0; i < r.n; i++) {
+            pts.emplace_back(r.s0 + i, r.t0 + r.d * i);
+            bases.push_back({r.s0 + i, r.t0 + r.d * i, r.d});
+        }
         std::shuffle(runs.begin(), runs.end(), rng);
 
         auto fi = liftfold::fold(runs, Kind::INTERVALS);
@@ -164,7 +164,7 @@ int main() {
         for (size_t i = 1; i < sorted.size(); i++) if (sorted[i].s0 < sorted[i-1].s0 + sorted[i-1].n) { overlap = true; break; }
         overlapping += overlap;
         bool ok = overlap ? covers(fi, pts, false) && covers(fb, pts, true) && fi.size() <= runs.size()
-                          : same(fi, py_intervals(pts), true) && same(fb, py_blocks(pts), true);
+                          : same(fi, base_intervals(bases), true) && same(fb, base_blocks(bases), true);
         if (!ok && ++failures <= 5) {
             std::printf("FAIL case %d:", it);
             for (const Run& r : runs) std::printf(" (%ld,%ld,%ld,%d)", (long)r.s0, (long)r.t0, (long)r.n, r.d);

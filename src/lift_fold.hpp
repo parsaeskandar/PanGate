@@ -29,8 +29,8 @@ struct Piece {
     char strand = '+';
 };
 
-/// INTERVALS: maximal runs of one target direction (_fold_to_intervals).
-/// BLOCKS: maximal runs of constant source-target offset (_fold_to_blocks).
+/// INTERVALS: maximal runs of one target direction.
+/// BLOCKS: maximal runs of one direction and constant source-target offset.
 enum class Kind { INTERVALS, BLOCKS };
 
 /// The per-base fold as a state machine over consecutive points.
@@ -57,11 +57,15 @@ public:
         extend(s, t);
     }
 
-    /// Add a run's points. By its third point the direction is the run's own,
-    /// so every later step is accepted.
+    /// Add a run. A piece has one direction, so a run of the other direction
+    /// opens a new piece, and a piece opened by a run takes the run's direction.
+    /// Once the first point is placed, the rest of the run continues the piece.
     void add(const Run& r) {
-        for (int64_t i = 0; i < std::min<int64_t>(r.n, 3); i++) add(r.s0 + i, r.t0 + r.d * i);
-        if (r.n >= 4) extend(r.s0 + r.n - 1, r.t0 + r.d * (r.n - 1));
+        if (r.n <= 0) return;
+        if (open_ && dir_ != 0 && dir_ != r.d) finish();
+        add(r.s0, r.t0);
+        if (dir_ == 0) dir_ = r.d;
+        if (r.n >= 2) extend(r.s0 + r.n - 1, r.t0 + r.d * (r.n - 1));
     }
 
     void finish() {
