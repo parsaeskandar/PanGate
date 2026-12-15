@@ -11,12 +11,15 @@
 //   2. locateSequence() ONCE       enter the graph at the interval start
 //   3. LF-walk the source path     one node at a time, accumulating base offsets
 //   4. locateForward() per node    every haplotype at that node, with its base offset
+//                                  (the one-pass scan() carries most of these from
+//                                  the node before instead of asking the index)
 //   5. emit one block per node     strand from comparing Path::is_reverse
 //
 // Inversions need no special case: querying the FORWARD node returns each visit
 // exactly once, a forward traversal as the forward sequence and a backward one as
 // the reverse sequence, so relative strand is a comparison of Path::is_reverse.
 
+#include <gbwt/internal.h>
 #include <gbwt/sequence_locate.h>
 #include <gbwtgraph/gbz.h>
 #include <sdsl/simple_sds.hpp>
@@ -51,7 +54,8 @@ struct Stats {
     size_t nodes_walked     = 0;
     size_t locate_sequence  = 0;   ///< should be ~1 per fragment
     size_t locate_forward   = 0;   ///< one per node
-    size_t visits_enumerated= 0;   ///< total locateNext cost
+    size_t visits_enumerated= 0;   ///< visits seen at the source's nodes
+    size_t index_lookups    = 0;   ///< scan(): visits whose position came from the index
     size_t blocks           = 0;
     size_t self_check_fail  = 0;   ///< walked offset != index's own answer
     size_t target_walks     = 0;   ///< WALK mode: target sequences walked
@@ -321,6 +325,11 @@ public:
     /// continue the path's previous block are merged on arrival. Returns one
     /// group per path, in first-seen order. Stops at `deadline` (if set) and
     /// reports it through *timed_out.
+    ///
+    /// A visit that reached this node from the source's previous node is the
+    /// same sequence, one node further: its offset is the previous one minus
+    /// this node's length. Those visits sit together in the record, so only
+    /// the visits before and after them are asked from the index.
     std::vector<std::vector<PathBlock>> scan(
             const std::string& src_name, size_t start, size_t end,
             const std::vector<char>& want, Stats& st,
@@ -331,6 +340,9 @@ public:
         if (timed_out) *timed_out = false;
         const bool has_deadline = deadline != std::chrono::steady_clock::time_point{};
         if (end <= start) return groups;
+
+        std::vector<gbwt::size_type> cur, next;   // packed positions, in record order
+        std::vector<gbwt::run_type> runs;
 
         for (gbwt::size_type src_pid : fragments_for(src_name, start, end)) {
             const gbwt::size_type src_seq = gbwt::Path::encode(src_pid, false);
@@ -347,6 +359,9 @@ public:
             if (base == gbwt::invalid_edge() || gpos == gbwt::invalid_edge()) continue;
             size_t node_start = lo - base.second;
 
+            // cur[carry_begin, carry_end) came from the previous node.
+            size_t carry_begin = 0, carry_end = 0;
+
             while (gpos.first != gbwt::ENDMARKER && node_start < hi) {
                 if (has_deadline && (st.nodes_walked & 63) == 0 &&
                     std::chrono::steady_clock::now() > deadline) {
@@ -358,27 +373,65 @@ public:
                 const gbwt::node_type node = gpos.first;
                 const size_t L = node_len(node);
                 st.nodes_walked++;
-                // Queried in the source's orientation, as in translate(): a
-                // reverse sequence among the hits is an inverted visit.
-                gbwt::size_type first = gbwt::SequenceLocate::NO_POSITION;
-                gbwt::SearchState state = sri_.find(node, first);
-                st.locate_forward++;
-                if (!state.empty()) {
-                    auto hits = sri_.locateForward(state, first);
-                    st.visits_enumerated += hits.size();
-                    for (const auto& h : hits) {
-                        const gbwt::size_type pid = gbwt::Path::id(h.first);
-                        if (pid == src_pid || (!want.empty() && !want[pid])) continue;
-                        PathBlock b;
-                        if (!clip(b, pid, h.first, h.second, L, node_start, frag_off, lo, hi,
-                                  gbwt::Path::is_reverse(h.first))) continue;
-                        auto it = slot.emplace(pid, groups.size()).first;
-                        if (it->second == groups.size()) groups.emplace_back();
-                        append(groups[it->second], b);
-                        st.blocks++;
-                    }
+
+                // The record in the source's orientation, as in translate(): a
+                // reverse sequence among the visits is an inverted visit.
+                gbwt::CompressedRecord rec = gbz_.index.record(node);
+                runs.clear();
+                size_t n = 0;
+                for (gbwt::CompressedRecordIterator it(rec); !it.end(); ++it) {
+                    runs.push_back(*it);
+                    n += it->second;
                 }
-                advance(gpos, node_start, L);
+                st.locate_forward++;
+                st.visits_enumerated += n;
+                st.index_lookups += n - (carry_end - carry_begin);
+
+                // Fill in the positions that were not carried.
+                cur.resize(n);
+                size_t i = 0;
+                if (carry_begin > 0 || carry_end == 0) {
+                    cur[0] = sri_.locateFirst(node);
+                    const size_t stop = (carry_end == 0) ? n : carry_begin;
+                    for (i = 1; i < stop; i++) cur[i] = next_position(cur[i - 1]);
+                }
+                for (i = std::max(i, carry_end); i < n; i++) cur[i] = next_position(cur[i - 1]);
+
+                for (i = 0; i < n; i++) {
+                    const gbwt::size_type seq = sri_.seqId(cur[i]);
+                    const gbwt::size_type pid = gbwt::Path::id(seq);
+                    if (pid == src_pid || (!want.empty() && !want[pid])) continue;
+                    PathBlock b;
+                    const size_t fwd = sri_.forwardStart(seq, sri_.seqOffset(cur[i]), node);
+                    if (!clip(b, pid, seq, fwd, L, node_start, frag_off, lo, hi,
+                              gbwt::Path::is_reverse(seq))) continue;
+                    auto it = slot.emplace(pid, groups.size()).first;
+                    if (it->second == groups.size()) groups.emplace_back();
+                    append(groups[it->second], b);
+                    st.blocks++;
+                }
+
+                // Step the source, and carry the visits that take the same edge.
+                // They land in the next record in the same order, from the
+                // edge's offset on.
+                const gbwt::edge_type step = rec.LF(gpos.second);
+                carry_begin = carry_end = 0;
+                if (step.first != gbwt::ENDMARKER) {
+                    const gbwt::rank_type edge = rec.edgeTo(step.first);
+                    const size_t next_len = node_len(step.first);
+                    carry_begin = carry_end = rec.offset(edge);
+                    if (next.size() < carry_begin + n) next.resize(carry_begin + n);
+                    size_t at = 0;
+                    for (const gbwt::run_type& run : runs) {
+                        if (run.first == edge) {
+                            for (size_t k = 0; k < run.second; k++) next[carry_end++] = cur[at + k] - next_len;
+                        }
+                        at += run.second;
+                    }
+                    std::swap(cur, next);
+                }
+                node_start += L;
+                gpos = step;
             }
         }
         st.ms = std::chrono::duration<double, std::milli>(
@@ -450,6 +503,41 @@ private:
         b.tgt_start = toff + t0;      b.tgt_end = toff + t1;
         b.strand    = inverted ? '-' : '+';
         return true;
+    }
+
+    /// SequenceLocate::locateNext, with a binary search when the run end is not
+    /// among the last few of its bucket. sd_vector::predecessor steps back one
+    /// entry at a time, and next to a centromere one bucket holds thousands.
+    gbwt::size_type next_position(gbwt::size_type prev) const {
+        const auto& last = sri_.last;
+        const size_t wl = last.wl, high_part = prev >> wl;
+        const size_t low_part = prev & sdsl::bits::lo_set[wl];
+        size_t high = last.high_0_select(high_part + 1) - 1;   // last entry of the bucket,
+        size_t low = high - high_part;                         // or the 0 before an empty one
+        size_t steps = 0;
+        while (last.high[high] && last.low[low] > low_part) {
+            high--; low--;
+            if (++steps < 8 || !last.high[high]) continue;
+            // First entry of the bucket above low_part, in [a, b).
+            const size_t begin = (high_part == 0) ? 0 : last.high_0_select(high_part) + 1 - high_part;
+            size_t a = begin, b = low + 1;
+            while (a < b) {
+                const size_t mid = (a + b) / 2;
+                if (last.low[mid] <= low_part) a = mid + 1; else b = mid;
+            }
+            low = a - 1;
+            if (a > begin) return run_start_after(low, (high_part << wl) | last.low[low], prev);
+            high = last.high_1_select(low + 1);                // predecessor is in a lower bucket
+            return run_start_after(low, ((high - low) << wl) | last.low[low], prev);
+        }
+        while (!last.high[high]) high--;                       // predecessor is in a lower bucket
+        return run_start_after(low, ((high - low) << wl) | last.low[low], prev);
+    }
+
+    /// The position after `prev`, given the run end at or before it: the start
+    /// of the next run, moved by the distance from that run end.
+    gbwt::size_type run_start_after(size_t rank, size_t run_end, gbwt::size_type prev) const {
+        return sri_.samples[sri_.last_to_run[rank] + 1] + (prev - run_end);
     }
 
     size_t path_offset(gbwt::size_type pid) const {
