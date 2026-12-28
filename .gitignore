@@ -13,6 +13,9 @@ __pycache__/
 # Index files built from a graph
 *.sri
 
+# The quick start in the README
+demo/
+
 # Local runs of the giraffe-server check
 tests/giraffe_server/runs/
 

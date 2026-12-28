@@ -12,6 +12,121 @@ and talks to. Liftover, haplotype scoring and the anchors that guide
 surjection come from PanGate's own index code, which needs only the graph
 (GBZ) and its SequenceLocate index (`.sri`).
 
+## Documentation
+
+| Page | What is in it |
+|---|---|
+| [docs/install.md](docs/install.md) | What to install, building vg, building PanGate, running the tests. |
+| [docs/indexes.md](docs/indexes.md) | The five index files, the command for each, and what a whole-genome build costs. |
+| [docs/running.md](docs/running.md) | Every flag, the token, a systemd unit, the log, what to do after a change. |
+| [docs/api.md](docs/api.md) | Every endpoint, with a request and its answer. |
+| [docs/liftover_api.md](docs/liftover_api.md) | The liftover endpoint in detail. |
+| [docs/surject_all_api.md](docs/surject_all_api.md) | Surjection onto every haplotype in detail. |
+| [docs/giraffe_server_protocol.md](docs/giraffe_server_protocol.md) | What PanGate and `vg giraffe-server` send each other. |
+| [docs/how_it_works.md](docs/how_it_works.md) | The index, translation, folding, scoring and anchors, for someone who will change the code. |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Symptoms, causes and fixes. |
+
+## Quick start
+
+This goes from a fresh clone to a mapped sequence on the small chrM graph that
+comes with the tests. It needs a built [vg](https://github.com/vgteam/vg) with
+the `giraffe-server` subcommand; [docs/install.md](docs/install.md) has the
+details.
+
+Build, with `VG_DIR` set to the top of the vg tree:
+
+```bash
+export VG_DIR=/path/to/vg
+make VG_DIR=$VG_DIR
+```
+
+Make the indexes for the test graph. This takes a few seconds:
+
+```bash
+mkdir demo
+cp tests/data/chrM.gbz demo/graph.gbz
+$VG_DIR/bin/vg index -j demo/graph.dist demo/graph.gbz
+$VG_DIR/bin/vg minimizer -k 31 -w 50 -W -d demo/graph.dist \
+    -z demo/graph.zipcodes -o demo/graph.min demo/graph.gbz
+bin/sri_build demo/graph.gbz demo/graph.sri
+```
+
+Start the service, here with the token `secret`:
+
+```bash
+PANGENOME_API_TOKEN=secret python3 -m pangate.pangenome_api \
+    --vg $VG_DIR/bin/vg --gbz demo/graph.gbz --sri demo/graph.sri \
+    --minimizer demo/graph.min --dist demo/graph.dist --zipcodes demo/graph.zipcodes \
+    --threads 4 --port 8791
+```
+
+From a second terminal, wait until it is ready:
+
+```bash
+curl -s http://127.0.0.1:8791/healthz
+```
+
+```json
+{"status": "ok", "ready": true, ...}
+```
+
+List the haplotypes:
+
+```bash
+curl -s -H "X-Pangenome-Token: secret" http://127.0.0.1:8791/api/v1/haplotypes
+```
+
+```json
+{"haplotypes": ["CHM13#0", "GRCh38#0", "HG00438#2", ...]}
+```
+
+Lift a region of CHM13 to two other haplotypes:
+
+```bash
+curl -s -H "X-Pangenome-Token: secret" http://127.0.0.1:8791/api/v1/liftover \
+    -d '{"src":"CHM13#0#chrM","start":1000,"end":1200,"tgt":["GRCh38#0","HG00438#2"]}'
+```
+
+```json
+{"intervals": [{"haplotype": "GRCh38#0#chrM", "start": 1576, "end": 1776, "strand": "+"},
+               {"haplotype": "HG00438#2#MT", "start": 1576, "end": 1776, "strand": "+"}],
+ "warnings": []}
+```
+
+Map a sequence. This one is 300 bases cut from CHM13:
+
+```bash
+SEQ=$($VG_DIR/bin/vg paths -x demo/graph.gbz -F -Q 'CHM13#0#chrM' | grep -v '>' | tr -d '\n' | cut -c 2001-2300)
+curl -s -H "X-Pangenome-Token: secret" 'http://127.0.0.1:8791/api/v1/map?sync=1' \
+    -d "{\"sequences\":[{\"name\":\"q1\",\"sequence\":\"$SEQ\"}]}"
+```
+
+The answer has a `job_id`, the alignment to the graph, and
+`haplotype_coverage`: every haplotype with the share of the sequence it
+carries, best first.
+
+Surject that alignment onto GRCh38, with the `job_id` from the answer:
+
+```bash
+curl -s -H "X-Pangenome-Token: secret" http://127.0.0.1:8791/api/v1/surject \
+    -d '{"tgt":"GRCh38#0","job_id":"<job_id>","name":"q1","index":0}'
+```
+
+```json
+{"haplotype": "GRCh38#0", "surjection": {"status": "ok", "target": "GRCh38#0#chrM[576]",
+ "position": 2000, "strand": "+", "cigar": "300M", "identity": 1.0, ...}}
+```
+
+Every endpoint is in [docs/api.md](docs/api.md).
+
+## A real graph
+
+For a whole-genome graph the steps are the same, but the index builds are
+large jobs and the service needs a machine with enough memory.
+[docs/indexes.md](docs/indexes.md) has the commands and the measured cost for
+the HPRC v2.0 graph, and [docs/running.md](docs/running.md) shows how to run
+the service under systemd.
+
 ## Parts
 
 | Folder | What it is |
@@ -20,45 +135,7 @@ surjection come from PanGate's own index code, which needs only the graph
 | `tools/` | Command-line tools: `sri_build`, `sri_anchors`, `sequence_translate`. |
 | `pangate/` | The Python package: the `vg giraffe-server` client, the middleware that combines it with the index, and the HTTP API. |
 | `tests/` | Unit tests, end-to-end scripts, and a check of `vg giraffe-server` against saved output. |
-| `docs/` | The HTTP endpoints for liftover and surjection, and the `vg giraffe-server` protocol. Docs are Bot generated but checked by hand.|
-
-## Build
-
-PanGate builds against a built [vg](https://github.com/vgteam/vg) tree, so it
-uses the same gbwt, gbwtgraph, libhandlegraph and sdsl as the `vg` it runs.
-The vg must have the `giraffe-server` subcommand. It also needs Python 3 with
-pybind11, zstd and OpenSSL's libcrypto.
-
-```bash
-make VG_DIR=/path/to/vg
-```
-
-This makes `liftover_ext.so` in the repo root and the tools in `bin/`.
-
-## Indexes
-
-| File | Made by |
-|---|---|
-| `graph.gbz` | vg |
-| `graph.dist`, `graph.min`, `graph.zipcodes` | `vg autoindex` or `vg index` / `vg minimizer`, with long-read minimizers for the long-read presets |
-| `graph.sri` | `bin/sri_build graph.gbz graph.sri` |
-
-The `.sri` must be built from the same GBZ it is loaded with.
-
-## Run the API
-
-```bash
-PANGENOME_API_TOKEN=... python3 -m pangate.pangenome_api \
-    --vg /path/to/vg/bin/vg --gbz graph.gbz --sri graph.sri \
-    --minimizer graph.min --dist graph.dist --zipcodes graph.zipcodes \
-    --threads 16 --port 8791
-```
-
-The service listens on localhost and answers `/healthz` while the indexes
-load. Without `PANGENOME_API_TOKEN` it runs with authentication off and says
-so. `--stub` starts it with canned answers and no indexes. The endpoints are
-listed at the top of `pangate/pangenome_api.py`; `docs/liftover_api.md` and
-`docs/surject_all_api.md` describe the two largest ones.
+| `docs/` | The pages listed above. Docs are Bot generated but checked by hand. |
 
 ## Use it from Python
 
@@ -76,7 +153,6 @@ for piece in run.pieces:
 
 `pangate.PangenomeMiddleware.from_paths(...)` gives the same index together
 with a running `vg giraffe-server`, for mapping and surjection.
-
 
 ## License
 
