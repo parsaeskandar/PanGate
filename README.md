@@ -20,7 +20,7 @@ surjection come from PanGate's own index code, which needs only the graph
 | `tools/` | Command-line tools: `sri_build`, `sri_anchors`, `sequence_translate`. |
 | `pangate/` | The Python package: the `vg giraffe-server` client, the middleware that combines it with the index, and the HTTP API. |
 | `tests/` | Unit tests, end-to-end scripts, and a check of `vg giraffe-server` against saved output. |
-| `docs/` | The HTTP endpoints for liftover and surjection, and the `vg giraffe-server` protocol. |
+| `docs/` | The HTTP endpoints for liftover and surjection, and the `vg giraffe-server` protocol. Docs are Bot generated but checked by hand.|
 
 ## Build
 
@@ -77,22 +77,6 @@ for piece in run.pieces:
 `pangate.PangenomeMiddleware.from_paths(...)` gives the same index together
 with a running `vg giraffe-server`, for mapping and surjection.
 
-## Tests
-
-```bash
-make VG_DIR=/path/to/vg test
-```
-
-This runs the C++ check of the interval folding and the pytest suite on a
-small chrM graph. Tests that need reads or their own graphs call the `vg` in
-`VG_DIR`.
-
-| Also in `tests/` | What it does |
-|---|---|
-| `integration/test_anchor_surject.py` | Compares anchor-based surjection with vg's own surjection, read by read, on a running server. |
-| `integration/smoke_test_middleware.py` | A short run of the whole pipeline, or an interactive session. |
-| `integration/soak_test_persistent_giraffe.py` | Keeps one `vg giraffe-server` busy for a long time. |
-| `giraffe_server/check.sh` | Sends a fixed set of requests to `vg giraffe-server` under 14 configs and compares the answers with a saved baseline. |
 
 ## License
 
